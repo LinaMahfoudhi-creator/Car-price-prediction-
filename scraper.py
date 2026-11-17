@@ -112,6 +112,64 @@ def extract_table_fields(soup: BeautifulSoup) -> Dict[str, str]:
     return fields
 
 
+DOM_FIELD_LABELS = (
+    "Kilométrage",
+    "Mise en circulation",
+    "Énergie",
+    "Energie",
+    "Boite vitesse",
+    "Boîte vitesse",
+    "Puissance fiscale",
+    "Transmission",
+    "Carrosserie",
+    "Cylindrée",
+    "Garantie",
+)
+
+
+def extract_dom_labeled_fields(soup: BeautifulSoup) -> Dict[str, str]:
+    fields: Dict[str, str] = {}
+    normalized_labels = {
+        normalize_key(label): label for label in DOM_FIELD_LABELS
+    }
+    for text_node in soup.find_all(string=True):
+        label = normalize_key(str(text_node))
+        if label not in normalized_labels:
+            continue
+
+        element = text_node.parent
+        candidates = [
+            child.get_text(" ", strip=True)
+            for child in element.find_all(recursive=False)
+            if normalize_key(child.get_text(" ", strip=True)) != label
+        ]
+        if not candidates:
+            candidates = [
+                sibling.get_text(" ", strip=True)
+                if hasattr(sibling, "get_text")
+                else normalize_text(str(sibling))
+                for sibling in element.next_siblings
+                if normalize_text(
+                    sibling.get_text(" ", strip=True)
+                    if hasattr(sibling, "get_text")
+                    else str(sibling)
+                )
+            ]
+        if not candidates:
+            container_text = normalize_text(element.get_text(" ", strip=True))
+            value = re.sub(
+                rf"^{re.escape(str(text_node).strip())}\s*:?\s*",
+                "",
+                container_text,
+                flags=re.IGNORECASE,
+            ).strip()
+            if value:
+                candidates = [value]
+        if candidates:
+            fields[normalized_labels[label]] = normalize_text(candidates[0])
+    return fields
+
+
 def get_field(fields: Dict[str, str], *names: str) -> Optional[str]:
     normalized_fields = {normalize_key(key): value for key, value in fields.items()}
     for name in names:
@@ -167,6 +225,7 @@ def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     soup = BeautifulSoup(response.text, "html.parser")
     remove_excluded_content(soup)
     fields = extract_table_fields(soup)
+    fields.update(extract_dom_labeled_fields(soup))
 
     title = first_text(
         soup,
