@@ -2,6 +2,8 @@ import csv
 import re
 from pathlib import Path
 from typing import Dict, Iterable, Optional
+from unicodedata import combining, normalize as unicode_normalize
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -32,6 +34,12 @@ def normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+def normalize_key(value: str) -> str:
+    value = unicode_normalize("NFKD", value)
+    value = "".join(char for char in value if not combining(char))
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
 def first_text(soup: BeautifulSoup, selectors: Iterable[str]) -> Optional[str]:
     for selector in selectors:
         element = soup.select_one(selector)
@@ -46,10 +54,17 @@ def first_text(soup: BeautifulSoup, selectors: Iterable[str]) -> Optional[str]:
 
 
 def extract_price(text: str) -> Optional[float]:
-    match = re.search(r"(\d[\d\s.]*)\s*DT", text, flags=re.IGNORECASE)
+    match = re.search(
+        r"(?:a partir de|prix(?:\s+de)?|co[uû]te?)\s*"
+        r"(\d[\d\s.]*)\s*DT",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        match = re.search(r"(\d[\d\s.]*)\s*DT", text, flags=re.IGNORECASE)
     if not match:
         return None
-    return float(re.sub(r"[^\d]", "", match.group(1)))
+    return int(re.sub(r"[^\d]", "", match.group(1)))
 
 
 def extract_table_fields(soup: BeautifulSoup) -> Dict[str, str]:
@@ -64,6 +79,28 @@ def extract_table_fields(soup: BeautifulSoup) -> Dict[str, str]:
     return fields
 
 
+def get_field(fields: Dict[str, str], *names: str) -> Optional[str]:
+    normalized_fields = {normalize_key(key): value for key, value in fields.items()}
+    for name in names:
+        value = normalized_fields.get(normalize_key(name))
+        if value:
+            return value
+    return None
+
+
+def extract_vehicle_identity(url: str) -> tuple[Optional[str], Optional[str]]:
+    parts = [part for part in urlparse(url).path.split("/") if part]
+    try:
+        category_index = next(
+            index for index, part in enumerate(parts) if part in {"neuf", "occasion"}
+        )
+        brand = parts[category_index + 1].replace("-", " ").title()
+        model = parts[category_index + 2].replace("-", " ").upper()
+        return brand, model
+    except (StopIteration, IndexError):
+        return None, None
+
+
 def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     response = requests.get(url, headers=HEADERS, timeout=30)
     response.raise_for_status()
@@ -71,35 +108,35 @@ def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     page_text = normalize_text(soup.get_text(" ", strip=True))
     fields = extract_table_fields(soup)
 
-    title = first_text(soup, ["h1", "meta[property='og:title']"])
+    title = first_text(
+        soup,
+        ["meta[property='og:title']", "meta[name='twitter:title']", "title"],
+    )
     if not title:
-        title = soup.title.get_text(strip=True) if soup.title else None
+        title = first_text(soup, ["h1"])
 
-    if title and title.startswith("Content for "):
-        title = None
-
-    price = extract_price(page_text)
+    price = extract_price(title or "")
     if not price:
-        price = extract_price(title or "")
+        price = extract_price(page_text)
 
+    brand, model = extract_vehicle_identity(url)
     return {
         "source_url": url,
         "vehicle_condition": condition,
-        "brand": first_text(soup, [".brand", "[class*='brand']"]),
-        "model": first_text(soup, [".model", "[class*='model']"]),
+        "brand": brand,
+        "model": model,
         "title": title,
         "price_tnd": price,
-        "mileage_km": fields.get("Kilométrage"),
-        "registration_date": fields.get("Mise en circulation"),
-        "fuel": fields.get("Énergie"),
-        "gearbox": fields.get("Boite vitesse"),
-        "fiscal_power": fields.get("Puissance fiscale"),
-        "power": fields.get("Puissance"),
-        "transmission": fields.get("Transmission"),
-        "body": fields.get("Carrosserie"),
-        "engine_displacement": fields.get("Cylindrée"),
-        "warranty": fields.get("Garantie"),
-        "raw_fields": " | ".join(f"{key}={value}" for key, value in fields.items()),
+        "mileage_km": get_field(fields, "Kilométrage"),
+        "registration_date": get_field(fields, "Mise en circulation"),
+        "fuel": get_field(fields, "Énergie", "Energie"),
+        "gearbox": get_field(fields, "Boîte", "Boite vitesse"),
+        "fiscal_power": get_field(fields, "Puissance fiscale"),
+        "power": get_field(fields, "Puissance", "Puissance (ch.din)"),
+        "transmission": get_field(fields, "Transmission"),
+        "body": get_field(fields, "Carrosserie"),
+        "engine_displacement": get_field(fields, "Cylindrée"),
+        "warranty": get_field(fields, "Garantie"),
     }
 
 

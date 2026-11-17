@@ -17,7 +17,9 @@ pip install -r requirements.txt
 python scraper.py
 ```
 
-Le résultat est enregistré dans `data/prototype_annonces.csv`.
+Le résultat est enregistré dans `data/prototype_annonces.csv`. Le CSV est
+volontairement limité aux variables utiles pour la modélisation afin de
+rester lisible.
 
 Le prototype utilise deux annonces de référence :
 
