@@ -54,6 +54,15 @@ def first_text(soup: BeautifulSoup, selectors: Iterable[str]) -> Optional[str]:
 
 
 def extract_price(text: str) -> Optional[float]:
+    explicit_price = re.search(
+        r"(?:prix(?:\s+(?:demand[ée]|de l'annonce))?)\s*:?\s*"
+        r"(\d[\d\s.]*)\s*DT",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if explicit_price:
+        return int(re.sub(r"[^\d]", "", explicit_price.group(1)))
+
     match = re.search(
         r"(?:a partir de|prix(?:\s+de)?|co[uû]te?)\s*"
         r"(\d[\d\s.]*)\s*DT",
@@ -88,13 +97,54 @@ def get_field(fields: Dict[str, str], *names: str) -> Optional[str]:
     return None
 
 
+TEXT_FIELD_LABELS = (
+    "Mise en circulation",
+    "Puissance fiscale",
+    "Kilométrage",
+    "Transmission",
+    "Carrosserie",
+    "État général",
+    "Anciens propriétaires",
+    "Date de l'annonce",
+    "Gouvernorat",
+    "Véhicule",
+    "Énergie",
+    "Energie",
+    "Boite vitesse",
+    "Boîte vitesse",
+)
+
+
+def extract_text_fields(text: str) -> Dict[str, str]:
+    fields: Dict[str, str] = {}
+    labels = sorted(set(TEXT_FIELD_LABELS), key=len, reverse=True)
+    stop_labels = "|".join(re.escape(label) for label in labels)
+    for label in labels:
+        match = re.search(
+            rf"{re.escape(label)}\s*:?\s*(.*?)"
+            rf"(?=\s+(?:{stop_labels})\b|$)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            value = normalize_text(match.group(1)).strip(" :-")
+            if value:
+                fields[label] = value
+    return fields
+
+
 def extract_vehicle_identity(url: str) -> tuple[Optional[str], Optional[str]]:
     parts = [part for part in urlparse(url).path.split("/") if part]
     try:
         category_index = next(
             index for index, part in enumerate(parts) if part in {"neuf", "occasion"}
         )
-        brand = parts[category_index + 1].replace("-", " ").title()
+        brand_slug = parts[category_index + 1]
+        brand = (
+            "Mercedes-Benz"
+            if brand_slug == "mercedes-benz"
+            else brand_slug.replace("-", " ").title()
+        )
         model = parts[category_index + 2].replace("-", " ").upper()
         return brand, model
     except (StopIteration, IndexError):
@@ -107,6 +157,8 @@ def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     soup = BeautifulSoup(response.text, "html.parser")
     page_text = normalize_text(soup.get_text(" ", strip=True))
     fields = extract_table_fields(soup)
+    if not fields:
+        fields = extract_text_fields(page_text)
 
     title = first_text(
         soup,
