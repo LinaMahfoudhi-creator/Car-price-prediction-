@@ -129,9 +129,9 @@ DOM_FIELD_LABELS = (
 
 def extract_dom_labeled_fields(soup: BeautifulSoup) -> Dict[str, str]:
     fields: Dict[str, str] = {}
-    normalized_labels = {
-        normalize_key(label): label for label in DOM_FIELD_LABELS
-    }
+    normalized_labels: Dict[str, str] = {}
+    for label in DOM_FIELD_LABELS:
+        normalized_labels.setdefault(normalize_key(label), label)
     for text_node in soup.find_all(string=True):
         label = normalize_key(str(text_node))
         if label not in normalized_labels:
