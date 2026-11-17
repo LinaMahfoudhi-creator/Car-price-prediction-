@@ -1,4 +1,5 @@
 import csv
+import json
 import re
 from pathlib import Path
 from typing import Dict, Iterable, Optional
@@ -28,6 +29,16 @@ HEADERS = {
         "prediction-prix-voitures-tunisie)"
     )
 }
+EXCLUDED_SELECTORS = (
+    "#comments",
+    ".comments",
+    "[id*='comment']",
+    "[class*='comment']",
+    "#description",
+    ".description",
+    "[id*='description']",
+    "[class*='description']",
+)
 
 
 def normalize_text(value: str) -> str:
@@ -38,6 +49,11 @@ def normalize_key(value: str) -> str:
     value = unicode_normalize("NFKD", value)
     value = "".join(char for char in value if not combining(char))
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def remove_excluded_content(soup: BeautifulSoup) -> None:
+    for element in soup.select(", ".join(EXCLUDED_SELECTORS)):
+        element.decompose()
 
 
 def first_text(soup: BeautifulSoup, selectors: Iterable[str]) -> Optional[str]:
@@ -85,6 +101,14 @@ def extract_table_fields(soup: BeautifulSoup) -> Dict[str, str]:
             value = normalize_text(cells[1].get_text(" ", strip=True))
             if key and value:
                 fields[key] = value
+    for definition in soup.select("dl"):
+        terms = definition.select("dt")
+        values = definition.select("dd")
+        for term, value in zip(terms, values):
+            key = normalize_text(term.get_text(" ", strip=True))
+            field_value = normalize_text(value.get_text(" ", strip=True))
+            if key and field_value:
+                fields[key] = field_value
     return fields
 
 
@@ -95,42 +119,6 @@ def get_field(fields: Dict[str, str], *names: str) -> Optional[str]:
         if value:
             return value
     return None
-
-
-TEXT_FIELD_LABELS = (
-    "Mise en circulation",
-    "Puissance fiscale",
-    "Kilométrage",
-    "Transmission",
-    "Carrosserie",
-    "État général",
-    "Anciens propriétaires",
-    "Date de l'annonce",
-    "Gouvernorat",
-    "Véhicule",
-    "Énergie",
-    "Energie",
-    "Boite vitesse",
-    "Boîte vitesse",
-)
-
-
-def extract_text_fields(text: str) -> Dict[str, str]:
-    fields: Dict[str, str] = {}
-    labels = sorted(set(TEXT_FIELD_LABELS), key=len, reverse=True)
-    stop_labels = "|".join(re.escape(label) for label in labels)
-    for label in labels:
-        match = re.search(
-            rf"{re.escape(label)}\s*:?\s*(.*?)"
-            rf"(?=\s+(?:{stop_labels})\b|$)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if match:
-            value = normalize_text(match.group(1)).strip(" :-")
-            if value:
-                fields[label] = value
-    return fields
 
 
 def extract_vehicle_identity(url: str) -> tuple[Optional[str], Optional[str]]:
@@ -151,14 +139,34 @@ def extract_vehicle_identity(url: str) -> tuple[Optional[str], Optional[str]]:
         return None, None
 
 
+def extract_structured_price(soup: BeautifulSoup) -> Optional[float]:
+    element = soup.select_one("[itemprop='price'], meta[property='product:price:amount']")
+    if element:
+        value = element.get("content") or element.get_text(strip=True)
+        if value:
+            return float(value.replace(",", "."))
+
+    for script in soup.select("script[type='application/ld+json']"):
+        try:
+            data = json.loads(script.string or "")
+        except json.JSONDecodeError:
+            continue
+        candidates = data if isinstance(data, list) else [data]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            offers = candidate.get("offers")
+            if isinstance(offers, dict) and offers.get("price") is not None:
+                return float(str(offers["price"]).replace(",", "."))
+    return None
+
+
 def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     response = requests.get(url, headers=HEADERS, timeout=30)
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
-    page_text = normalize_text(soup.get_text(" ", strip=True))
+    remove_excluded_content(soup)
     fields = extract_table_fields(soup)
-    if not fields:
-        fields = extract_text_fields(page_text)
 
     title = first_text(
         soup,
@@ -167,9 +175,9 @@ def scrape_listing(condition: str, url: str) -> Dict[str, object]:
     if not title:
         title = first_text(soup, ["h1"])
 
-    price = extract_price(title or "")
+    price = extract_structured_price(soup)
     if not price:
-        price = extract_price(page_text)
+        price = extract_price(title or "")
 
     brand, model = extract_vehicle_identity(url)
     return {
